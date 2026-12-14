@@ -16,6 +16,20 @@ const DEMO_WEATHER = {
   'demo-cabin': { temperature: 61, condition: 'clear sky', city: 'Aspen', icon: '01d' },
 }
 
+// Mirrors the real endpoint's forecast array — a per-day hi/lo for whichever
+// days fall within OpenWeatherMap's ~5-day window. Only seeded for the two
+// demo trips' actual itinerary dates.
+const DEMO_FORECAST = {
+  'demo-bali': [
+    { date: '2026-11-14', high: 89, low: 76, condition: 'scattered thunderstorms', icon: '11d' },
+    { date: '2026-11-15', high: 85, low: 74, condition: 'light rain', icon: '10d' },
+  ],
+  'demo-cabin': [
+    { date: '2026-08-21', high: 61, low: 38, condition: 'clear sky', icon: '01d' },
+    { date: '2026-08-22', high: 58, low: 36, condition: 'few clouds', icon: '02d' },
+  ],
+}
+
 // Mock POST .../advisor/generate responses — there's no Bedrock to call in
 // demo mode, so these are hand-authored against demo-bali's actual seed data
 // (real names/times) rather than generic placeholder text, to look like a
@@ -32,8 +46,8 @@ export function isDemoMode() {
   return typeof window !== 'undefined' && window.localStorage.getItem(DEMO_STORAGE_KEY) === '1'
 }
 
-function notFound() {
-  const e = new Error('Trip not found')
+function notFound(msg) {
+  const e = new Error(msg || 'Trip not found')
   e.status = 404
   return e
 }
@@ -52,6 +66,18 @@ function forbidden(msg) {
 
 function nowIso() {
   return new Date().toISOString()
+}
+
+// Mirrors trip-planner-api's shared/expenseShares.js — every split member
+// gets an explicit share count (default 1), anything for someone not in
+// the split is dropped.
+function normalizeShares(shares, split) {
+  const normalized = {}
+  for (const userId of split) {
+    const raw = shares?.[userId]
+    normalized[userId] = Number.isInteger(raw) && raw >= 1 ? raw : 1
+  }
+  return normalized
 }
 
 // Mirrors trip-planner-api's functions/trips/today.js — event times are
@@ -347,6 +373,31 @@ function makeInitialStore() {
 
 let store = makeInitialStore()
 
+// Compass drafts — scoped to the demo user, not any trip, so they live in
+// their own top-level store rather than inside `store`.
+let drafts = []
+
+// No real Bedrock call in demo mode, so these stand in for it — a small
+// scripted back-and-forth rather than a generic placeholder, same spirit
+// as DEMO_TIPS/DEMO_WEATHER above. Cycles through in order, then repeats
+// the last line for anything past a short demo conversation.
+const COMPASS_DEMO_REPLIES = [
+  'Nice. Roughly when were you thinking, and how many days can you actually get away for?',
+  'Got it. Would you rather keep it easy — somewhere warm, pool and good food — or more active, with hiking or a city to explore?',
+  "Here's an idea:\n\n**Scottsdale, AZ** — hiking by day, pool time and a nice dinner each night, short direct flight.\n\n**San Juan, PR** — beach-first, still an easy direct flight.\n\nDoes either sound like the shape of it, or more of a city trip?",
+  "Good to know — I'd lock in one of those and we can work out actual dates next.",
+]
+
+function compassDemoReply(turnIndex) {
+  return COMPASS_DEMO_REPLIES[Math.min(turnIndex, COMPASS_DEMO_REPLIES.length - 1)]
+}
+
+// Stands in for the one-off Bedrock summarization call a real "continue
+// with context" does — demo mode has no model to call, so this is just a
+// plausible fixed summary for any draft that has at least one message.
+const COMPASS_DEMO_HANDOFF_SUMMARY =
+  '- Looking at a short warm-weather trip, open on exact dates\n- Scottsdale and San Juan both came up as easy-flight options\n- Leaning active-but-relaxed — hiking or a city, plus pool/dinner time'
+
 // Seeded so the notification bell has something to show in demo mode — real
 // notifications are fanned out server-side (on join, new suggestion, and
 // plan regeneration), which demo mode has no independent-actor model to
@@ -454,6 +505,64 @@ export async function demoRequest(method, path, body) {
     throw badRequest(`No demo handler for ${method} ${path}`)
   }
 
+  if (segments[0] === 'drafts') {
+    if (segments.length === 1 && method === 'GET') {
+      const sorted = [...drafts].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))
+      return {
+        drafts: sorted.map(({ draftId, status, messages, createdAt, updatedAt }) => ({
+          draftId,
+          status,
+          messageCount: messages.length,
+          firstMessage: messages.find((m) => m.role === 'user')?.content || null,
+          lastMessage: messages[messages.length - 1]?.content || null,
+          createdAt,
+          updatedAt,
+        })),
+      }
+    }
+    if (segments.length === 1 && method === 'POST') {
+      const now = nowIso()
+      const source = body?.sourceDraftId ? drafts.find((d) => d.draftId === body.sourceDraftId) : null
+      const draft = {
+        draftId: `draft-${Math.random().toString(36).slice(2, 8)}`,
+        ownerId: DEMO_USER.userId,
+        messages: [],
+        status: 'active',
+        carriedSummary: source?.messages.length ? COMPASS_DEMO_HANDOFF_SUMMARY : null,
+        sourceDraftId: source ? source.draftId : null,
+        createdAt: now,
+        updatedAt: now,
+      }
+      drafts = [...drafts, draft]
+      return { draft }
+    }
+    if (segments.length === 2 && method === 'GET') {
+      const draft = drafts.find((d) => d.draftId === segments[1])
+      if (!draft) throw notFound('Draft not found')
+      return { draft }
+    }
+    if (segments.length === 3 && segments[2] === 'messages' && method === 'POST') {
+      const idx = drafts.findIndex((d) => d.draftId === segments[1])
+      if (idx < 0) throw notFound('Draft not found')
+      const draft = drafts[idx]
+      const content = (body?.content || '').trim()
+      if (!content) throw badRequest('content is required')
+      const turnIndex = draft.messages.filter((m) => m.role === 'assistant').length
+      const now = nowIso()
+      // A small, deliberate delay — a reply that lands instantly reads as
+      // fake in a way a real network round-trip to Bedrock wouldn't.
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      const updated = {
+        ...draft,
+        messages: [...draft.messages, { role: 'user', content, ts: now }, { role: 'assistant', content: compassDemoReply(turnIndex), ts: now }],
+        updatedAt: now,
+      }
+      drafts[idx] = updated
+      return { draft: updated }
+    }
+    throw badRequest(`No demo handler for ${method} ${path}`)
+  }
+
   if (segments[0] !== 'trips') throw notFound()
 
   // /trips
@@ -506,6 +615,7 @@ export async function demoRequest(method, path, body) {
         eventSwaps: t.eventSwaps || [],
         picks: t.picks || [],
         expenses: t.expenses || [],
+        settlements: t.settlements || [],
         tips: t.tips || [],
         feedback: t.feedback || [],
       }
@@ -591,16 +701,38 @@ export async function demoRequest(method, path, body) {
         amount: Number(body?.amount) || 0,
         paidBy: body?.paidBy || DEMO_USER.userId,
         splitBetween: split,
+        shares: normalizeShares(body?.shares, split),
         addedBy: DEMO_USER.userId,
         createdAt: nowIso(),
       }
       t.expenses = [...(t.expenses || []), expense]
       return { expense }
     }
+    if (segments[2] === 'settlements' && method === 'POST') {
+      const memberIds = t.members.map((m) => m.userId)
+      const { fromUserId, toUserId, amount, method: payMethod } = body || {}
+      if (!fromUserId || !memberIds.includes(fromUserId)) throw badRequest('fromUserId must be a member of this trip')
+      if (!toUserId || !memberIds.includes(toUserId)) throw badRequest('toUserId must be a member of this trip')
+      if (fromUserId === toUserId) throw badRequest('fromUserId and toUserId must be different members')
+      if (typeof amount !== 'number' || amount <= 0) throw badRequest('amount must be a positive number')
+      if (!['cash', 'online'].includes(payMethod)) throw badRequest('method must be one of cash, online')
+      const settlement = {
+        settlementId: `stl-${Math.random().toString(36).slice(2, 8)}`,
+        fromUserId,
+        toUserId,
+        amount,
+        method: payMethod,
+        markedBy: DEMO_USER.userId,
+        markedAt: nowIso(),
+      }
+      t.settlements = [...(t.settlements || []), settlement]
+      return { settlement }
+    }
     if (segments[2] === 'weather' && method === 'GET') {
       const cityGuess = (t.trip.destination || '').split(',')[0].trim() || t.trip.destination
       return {
         weather: DEMO_WEATHER[t.trip.tripId] || { temperature: 84, condition: 'scattered clouds', city: cityGuess, icon: '03d' },
+        forecast: DEMO_FORECAST[t.trip.tripId] || [],
       }
     }
     if (segments[2] === 'join' && method === 'POST') {
@@ -665,6 +797,27 @@ export async function demoRequest(method, path, body) {
   // /trips/:tripId/bookings/:bookingId, /trips/:tripId/plan/generate
   if (segments.length === 4) {
     const t = getOr404(segments[1])
+
+    if (segments[2] === 'bookings' && segments[3] === 'extract' && method === 'POST') {
+      if (!body?.content) throw badRequest('content (base64 image) is required')
+      // No Bedrock to call in demo mode — a fixed, clearly-fake extraction
+      // result so the review-before-saving flow is actually visible here,
+      // same spirit as DEMO_WEATHER/DEMO_FORECAST above.
+      return {
+        extracted: {
+          type: 'hotel',
+          name: 'Sample Hotel (from your image)',
+          location: '',
+          startDate: t.trip.startDate,
+          startTime: '15:00',
+          endDate: t.trip.endDate,
+          endTime: '11:00',
+          confirmation: '',
+          cost: null,
+          breakfastIncluded: false,
+        },
+      }
+    }
 
     if (segments[2] === 'members' && segments[3] === 'me' && method === 'PATCH') {
       let m = findMember(t, DEMO_USER.userId)
@@ -731,9 +884,50 @@ export async function demoRequest(method, path, body) {
       return { booking: updated }
     }
 
+    if (segments[2] === 'expenses' && method === 'PUT') {
+      const expenseId = segments[3]
+      const idx = (t.expenses || []).findIndex((e) => e.expenseId === expenseId)
+      if (idx < 0) throw badRequest('Expense not found')
+      const memberIds = t.members.map((m) => m.userId)
+      const existing = t.expenses[idx]
+      const payer = body?.paidBy || existing.paidBy
+      if (!memberIds.includes(payer)) throw badRequest('paidBy must be a member of this trip')
+      const split = Array.isArray(body?.splitBetween) && body.splitBetween.length ? body.splitBetween : existing.splitBetween
+      const invalidSplit = split.find((id) => !memberIds.includes(id))
+      if (invalidSplit) throw badRequest(`splitBetween includes a non-member: ${invalidSplit}`)
+      const updated = {
+        ...existing,
+        description: body?.description || existing.description,
+        amount: Number(body?.amount) || existing.amount,
+        paidBy: payer,
+        splitBetween: split,
+        shares: normalizeShares(body?.shares, split),
+      }
+      t.expenses[idx] = updated
+      return { expense: updated }
+    }
+
     if (segments[2] === 'expenses' && method === 'DELETE') {
-      t.expenses = (t.expenses || []).filter((e) => e.expenseId !== segments[3])
-      return { deleted: true, expenseId: segments[3] }
+      const expenseId = segments[3]
+      const expense = (t.expenses || []).find((e) => e.expenseId === expenseId)
+      t.expenses = (t.expenses || []).filter((e) => e.expenseId !== expenseId)
+      // Mirrors the real backend — deleting an expense that came from
+      // converting a booking clears that booking's marker too, so "Add to
+      // expenses" reappears instead of staying stuck forever.
+      if (expense?.sourceBookingId) {
+        t.bookings = (t.bookings || []).map((b) =>
+          b.bookingId === expense.sourceBookingId && b.convertedExpenseId === expenseId
+            ? { ...b, convertedExpenseId: null }
+            : b
+        )
+      }
+      return { deleted: true, expenseId }
+    }
+
+    if (segments[2] === 'settlements' && method === 'DELETE') {
+      const settlementId = segments[3]
+      t.settlements = (t.settlements || []).filter((s) => s.settlementId !== settlementId)
+      return { deleted: true, settlementId }
     }
 
     if (segments[2] === 'plan' && segments[3] === 'generate' && method === 'POST') {
@@ -833,6 +1027,34 @@ export async function demoRequest(method, path, body) {
     if (method === 'DELETE') {
       return { reverted: true, eventId }
     }
+  }
+
+  // /trips/:tripId/bookings/:bookingId/convert-to-expense
+  if (segments.length === 5 && segments[2] === 'bookings' && segments[4] === 'convert-to-expense' && method === 'POST') {
+    const t = getOr404(segments[1])
+    const bookingId = segments[3]
+    const booking = (t.bookings || []).find((b) => b.bookingId === bookingId)
+    if (!booking) throw notFound()
+    if (booking.convertedExpenseId) throw badRequest('This booking has already been added to expenses')
+    if (booking.cost == null) throw badRequest('This booking has no cost to convert')
+
+    const memberIds = t.members.map((m) => m.userId)
+    const split = Array.isArray(body?.splitBetween) && body.splitBetween.length ? body.splitBetween : memberIds
+    const expenseId = `exp-${Math.random().toString(36).slice(2, 8)}`
+    const expense = {
+      expenseId,
+      description: booking.name,
+      amount: booking.cost,
+      paidBy: body?.paidBy || DEMO_USER.userId,
+      splitBetween: split,
+      shares: normalizeShares(body?.shares, split),
+      addedBy: DEMO_USER.userId,
+      sourceBookingId: bookingId,
+      createdAt: nowIso(),
+    }
+    t.expenses = [...(t.expenses || []), expense]
+    t.bookings = t.bookings.map((b) => (b.bookingId === bookingId ? { ...b, convertedExpenseId: expenseId } : b))
+    return { expense, booking: t.bookings.find((b) => b.bookingId === bookingId) }
   }
 
   throw badRequest(`No demo handler for ${method} ${path}`)

@@ -284,6 +284,11 @@ h3 {
 }
 
 .page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: $space-md;
   margin-bottom: 22px;
 
   h1 {
@@ -428,7 +433,8 @@ h3 {
     color: var(--ink-dim);
   }
 
-  input {
+  input,
+  textarea {
     flex: 1;
     font-family: inherit;
     font-size: $font-md;
@@ -511,6 +517,26 @@ h3 {
   border-radius: $radius-sm;
   font-size: $font-sm;
   margin-bottom: 16px;
+}
+
+.notice-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: color-mix(in srgb, var(--data) 10%, var(--surface-solid));
+  border: 1px solid color-mix(in srgb, var(--data) 40%, transparent);
+  color: var(--ink);
+  padding: 10px 14px;
+  border-radius: $radius-sm;
+  font-size: $font-sm;
+  margin-bottom: 12px;
+
+  .icon {
+    width: 14px;
+    height: 14px;
+    color: var(--data);
+    flex-shrink: 0;
+  }
 }
 
 .confirm-banner {
