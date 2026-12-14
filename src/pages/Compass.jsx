@@ -52,6 +52,8 @@ export default function Compass() {
   const [loadError, setLoadError] = useState('')
   const [isStartingNew, setIsStartingNew] = useState(false)
   const [isContinuing, setIsContinuing] = useState(false)
+  const [isExtracting, setIsExtracting] = useState(false)
+  const [extractError, setExtractError] = useState('')
 
   const [input, setInput] = useState('')
   const [sendError, setSendError] = useState('')
@@ -154,6 +156,23 @@ export default function Compass() {
     }
   }
 
+  // Pulls structured trip fields out of this draft (destination, dates,
+  // etc.) and hands off to the real create-trip form to review and
+  // confirm — Compass never creates the trip itself, only pre-fills it.
+  async function handleConvertToTrip() {
+    if (!draft || !draft.messages.length) return
+    setExtractError('')
+    setIsExtracting(true)
+    try {
+      const res = await api.post(`/drafts/${draft.draftId}/extract`)
+      navigate('/trips/new', { state: { prefill: res.extracted, sourceDraftId: draft.draftId } })
+    } catch (e) {
+      setExtractError(e.message || 'Could not pull trip details from this conversation.')
+    } finally {
+      setIsExtracting(false)
+    }
+  }
+
   async function toggleThreads() {
     if (!showThreads) {
       setThreadsLoading(true)
@@ -237,54 +256,64 @@ export default function Compass() {
       <div className="page-head">
         <h1>Compass</h1>
         {draft && (
-          <div className="compass-threads-wrap">
-            <button className="btn ghost small" type="button" onClick={toggleThreads} aria-expanded={showThreads}>
-              <Icon name="chat" />
-              Conversations
-            </button>
-            {showThreads && (
-              <div className="compass-threads-panel">
-                <button
-                  className="compass-thread-new"
-                  type="button"
-                  onClick={handleStartNew}
-                  disabled={isStartingNew || isContinuing}
-                >
-                  <Icon name="plus" />
-                  New conversation
-                </button>
-                {draft.messages.length > 0 && (
+          <div className="compass-head-actions">
+            {draft.messages.length > 0 && draft.status !== 'converted' && (
+              <button className="btn accent small" type="button" onClick={handleConvertToTrip} disabled={isExtracting}>
+                <Icon name="flag" />
+                {isExtracting ? 'Pulling details…' : 'Convert to trip'}
+              </button>
+            )}
+            <div className="compass-threads-wrap">
+              <button className="btn ghost small" type="button" onClick={toggleThreads} aria-expanded={showThreads}>
+                <Icon name="chat" />
+                Conversations
+              </button>
+              {showThreads && (
+                <div className="compass-threads-panel">
                   <button
                     className="compass-thread-new"
                     type="button"
-                    onClick={handleContinueWithContext}
+                    onClick={handleStartNew}
                     disabled={isStartingNew || isContinuing}
                   >
-                    <Icon name="route" />
-                    {isContinuing ? 'Carrying context…' : 'Continue with context'}
+                    <Icon name="plus" />
+                    New conversation
                   </button>
-                )}
-                {threadsLoading && <p className="compass-threads-empty">Loading…</p>}
-                {!threadsLoading && threads.length === 0 && (
-                  <p className="compass-threads-empty">No past conversations yet.</p>
-                )}
-                {!threadsLoading &&
-                  threads.map((t) => (
+                  {draft.messages.length > 0 && (
                     <button
-                      key={t.draftId}
+                      className="compass-thread-new"
                       type="button"
-                      className={`compass-thread-item${t.draftId === draft.draftId ? ' active' : ''}`}
-                      onClick={() => openThread(t.draftId)}
+                      onClick={handleContinueWithContext}
+                      disabled={isStartingNew || isContinuing}
                     >
-                      <span className="compass-thread-title">{t.firstMessage || 'New conversation'}</span>
-                      <span className="compass-thread-time">{timeAgo(t.updatedAt)}</span>
+                      <Icon name="route" />
+                      {isContinuing ? 'Carrying context…' : 'Continue with context'}
                     </button>
-                  ))}
-              </div>
-            )}
+                  )}
+                  {threadsLoading && <p className="compass-threads-empty">Loading…</p>}
+                  {!threadsLoading && threads.length === 0 && (
+                    <p className="compass-threads-empty">No past conversations yet.</p>
+                  )}
+                  {!threadsLoading &&
+                    threads.map((t) => (
+                      <button
+                        key={t.draftId}
+                        type="button"
+                        className={`compass-thread-item${t.draftId === draft.draftId ? ' active' : ''}`}
+                        onClick={() => openThread(t.draftId)}
+                      >
+                        <span className="compass-thread-title">{t.firstMessage || 'New conversation'}</span>
+                        <span className="compass-thread-time">{timeAgo(t.updatedAt)}</span>
+                      </button>
+                    ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
+
+      {extractError && <div className="error-banner">{extractError}</div>}
 
       {loading && (
         <div className="panel glass" style={{ padding: 24 }}>
