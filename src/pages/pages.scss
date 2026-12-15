@@ -1958,6 +1958,12 @@
 }
 
 // ── Compass — conversation threads dropdown ──────────────────────────
+.compass-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .compass-threads-wrap {
   position: relative;
 }

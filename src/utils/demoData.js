@@ -398,6 +398,11 @@ function compassDemoReply(turnIndex) {
 const COMPASS_DEMO_HANDOFF_SUMMARY =
   '- Looking at a short warm-weather trip, open on exact dates\n- Scottsdale and San Juan both came up as easy-flight options\n- Leaning active-but-relaxed — hiking or a city, plus pool/dinner time'
 
+// Stands in for the one-off Bedrock extraction call "convert to trip"
+// does — no exact dates ever come up in the scripted demo conversation,
+// matching the real extraction's own rule not to invent them.
+const COMPASS_DEMO_EXTRACTED = { name: 'Scottsdale trip', destination: 'Scottsdale, AZ', tripType: 'leisure' }
+
 // Seeded so the notification bell has something to show in demo mode — real
 // notifications are fanned out server-side (on join, new suggestion, and
 // plan regeneration), which demo mode has no independent-actor model to
@@ -557,6 +562,20 @@ export async function demoRequest(method, path, body) {
         messages: [...draft.messages, { role: 'user', content, ts: now }, { role: 'assistant', content: compassDemoReply(turnIndex), ts: now }],
         updatedAt: now,
       }
+      drafts[idx] = updated
+      return { draft: updated }
+    }
+    if (segments.length === 3 && segments[2] === 'extract' && method === 'POST') {
+      const draft = drafts.find((d) => d.draftId === segments[1])
+      if (!draft) throw notFound('Draft not found')
+      if (!draft.messages.length) throw badRequest('Nothing to pull from yet — this conversation has no messages')
+      return { extracted: COMPASS_DEMO_EXTRACTED }
+    }
+    if (segments.length === 3 && segments[2] === 'convert' && method === 'POST') {
+      const idx = drafts.findIndex((d) => d.draftId === segments[1])
+      if (idx < 0) throw notFound('Draft not found')
+      if (!body?.tripId) throw badRequest('tripId is required')
+      const updated = { ...drafts[idx], status: 'converted', convertedTripId: body.tripId, updatedAt: nowIso() }
       drafts[idx] = updated
       return { draft: updated }
     }

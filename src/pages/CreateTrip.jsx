@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate, Link } from 'react-router-dom'
+import { useNavigate, useLocation, Link } from 'react-router-dom'
 import { api } from '../utils/api'
 import { useAuth } from '../contexts/AuthContext'
 import AppShell from '../components/AppShell'
@@ -9,12 +9,20 @@ import './pages.scss'
 
 export default function CreateTrip() {
   const navigate = useNavigate()
+  const location = useLocation()
   const { user } = useAuth()
-  const [name, setName] = useState('')
-  const [destination, setDestination] = useState('')
-  const [startDate, setStartDate] = useState('')
-  const [endDate, setEndDate] = useState('')
-  const [tripType, setTripType] = useState('')
+
+  // Arriving from Compass's "Convert to trip" passes along whatever it
+  // could pull out of the conversation — still just a starting point the
+  // traveler reviews and can change, same as any other prefilled form.
+  const prefill = location.state?.prefill
+  const sourceDraftId = location.state?.sourceDraftId
+
+  const [name, setName] = useState(prefill?.name || '')
+  const [destination, setDestination] = useState(prefill?.destination || '')
+  const [startDate, setStartDate] = useState(prefill?.startDate || '')
+  const [endDate, setEndDate] = useState(prefill?.endDate || '')
+  const [tripType, setTripType] = useState(prefill?.tripType || '')
   const [error, setError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
 
@@ -31,6 +39,16 @@ export default function CreateTrip() {
         displayName: user?.displayName,
         tripType: tripType || undefined,
       })
+      // Best-effort — this just marks the source conversation as spoken
+      // for so Compass stops offering to resume or continue it; the trip
+      // itself is already created either way.
+      if (sourceDraftId) {
+        try {
+          await api.post(`/drafts/${sourceDraftId}/convert`, { tripId: res.trip.tripId })
+        } catch {
+          // best-effort
+        }
+      }
       navigate(`/trip/${res.trip.tripId}/preferences`, { replace: true })
     } catch (err) {
       setError(err.message || 'Could not create the trip.')
@@ -51,6 +69,13 @@ export default function CreateTrip() {
       <div className="page-head">
         <h1>New trip</h1>
       </div>
+
+      {prefill && (
+        <div className="notice-banner" style={{ maxWidth: 460 }}>
+          <Icon name="sparkle" />
+          Pre-filled from your Compass conversation — review the details below before creating.
+        </div>
+      )}
 
       <form className="panel glass" style={{ maxWidth: 460 }} onSubmit={handleSubmit}>
         {error && <div className="error-banner">{error}</div>}
